@@ -127,22 +127,29 @@ export default function App() {
     const { 
       brightness, contrast, saturation, blur, noise, 
       pixelation, glitch, aberration, scanlines,
-      asciiScale, retroPreset
+      asciiScale, retroPreset,
+      bloomIntensity, gridOverlay, sharpness, shadowTint,
+      grainSize, vignetteBlur, warmth,
+      dotScale, patternAngle, cmykOffset
     } = state.settings;
 
     ctx.clearRect(0, 0, width, height);
 
+    // Initial Source Capture (for effects that need the original)
+    sCtx.imageSmoothingEnabled = false;
+    sCtx.drawImage(sourceCanvas, 0, 0, width, height);
+
+    // 1. Pixelation
     if (pixelation > 1) {
       const pWidth = Math.max(1, Math.floor(width / pixelation));
       const pHeight = Math.max(1, Math.floor(height / pixelation));
-      sCtx.drawImage(sourceCanvas, 0, 0, pWidth, pHeight);
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(sourceCanvas, 0, 0, pWidth, pHeight, 0, 0, width, height);
     } else {
       ctx.drawImage(sourceCanvas, 0, 0, width, height);
     }
 
-    // 2. Glitch Effect (Random horizontal shifts)
+    // 2. Glitch (Data Glitch)
     if (glitch > 0 && Math.random() > (1 - glitch / 100)) {
       for (let i = 0; i < 5; i++) {
         const y = Math.random() * height;
@@ -152,75 +159,170 @@ export default function App() {
       }
     }
 
-    // 3. Chromatic Aberration
-    if (aberration > 0) {
+    // 3. Sharpness (Simulated via high contrast + subtle sharpen filter if available)
+    // Canvas doesn't have a native 'sharpen', we use contrast/brightness punch
+    let effectiveBrightness = brightness;
+    let effectiveContrast = contrast;
+    if (sharpness > 0) {
+      effectiveContrast += (sharpness * 0.5);
+    }
+
+    // 4. Global Filters
+    ctx.filter = `brightness(${effectiveBrightness}%) contrast(${effectiveContrast}%) saturate(${saturation}%) blur(${blur}px)`;
+    ctx.drawImage(outputCanvas, 0, 0);
+    ctx.filter = 'none';
+
+    // 5. Chromatic Aberration & CMYK Offset
+    const finalAberration = (retroPreset === 'halftone') ? cmykOffset : aberration;
+    if (finalAberration > 0) {
       const tempCanvas = document.createElement('canvas');
       tempCanvas.width = width;
       tempCanvas.height = height;
       const tCtx = tempCanvas.getContext('2d');
       if (tCtx) {
         tCtx.drawImage(outputCanvas, 0, 0);
-        
         ctx.globalCompositeOperation = 'screen';
-        ctx.drawImage(tempCanvas, aberration, 0, width, height, 0, 0, width, height); // Red shift
-        ctx.drawImage(tempCanvas, -aberration, 2, width, height, 0, 0, width, height); // Cyan shift
+        ctx.drawImage(tempCanvas, finalAberration, 0, width, height, 0, 0, width, height); // Red/Cyan shift
+        ctx.drawImage(tempCanvas, -finalAberration, 2, width, height, 0, 0, width, height);
         ctx.globalCompositeOperation = 'source-over';
       }
     }
 
-    // 4. Global Filters (Brightness, Contrast, etc.)
-    ctx.filter = `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturation}%) blur(${blur}px)`;
-    ctx.drawImage(outputCanvas, 0, 0);
-    ctx.filter = 'none';
-
-    // 5. Preset Color Grading (Y2K Aesthetic)
+    // 6. Preset Specific Advanced Logic
     if (retroPreset === 'cyber') {
-      ctx.globalCompositeOperation = 'overlay';
-      ctx.fillStyle = 'rgba(0, 255, 255, 0.15)'; // Cyan tint
-      ctx.fillRect(0, 0, width, height);
-      ctx.fillStyle = 'rgba(255, 0, 255, 0.05)'; // Magenta touch
-      ctx.fillRect(0, 0, width, height);
-      ctx.globalCompositeOperation = 'source-over';
-    } else if (retroPreset === 'dreamy') {
-      ctx.globalCompositeOperation = 'screen';
-      ctx.fillStyle = 'rgba(255, 182, 193, 0.1)'; // Soft pink
-      ctx.fillRect(0, 0, width, height);
-      ctx.globalCompositeOperation = 'multiply';
-      ctx.fillStyle = 'rgba(230, 230, 250, 0.05)'; // Light lavender
-      ctx.fillRect(0, 0, width, height);
-      ctx.globalCompositeOperation = 'source-over';
-    } else if (retroPreset === 'vivid') {
-       ctx.globalCompositeOperation = 'color-burn';
-       ctx.fillStyle = 'rgba(255, 255, 0, 0.05)'; // Saturated yellow warmth
-       ctx.fillRect(0, 0, width, height);
-       ctx.globalCompositeOperation = 'source-over';
-    } else if (retroPreset === 'halftone') {
-      // Y2K Halftone gradient map effect
-      ctx.globalCompositeOperation = 'color-burn';
-      const grad = ctx.createLinearGradient(0, 0, width, height);
-      grad.addColorStop(0, 'rgba(0, 255, 255, 0.2)'); // Cyan
-      grad.addColorStop(1, 'rgba(255, 0, 255, 0.2)'); // Pink
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, width, height);
-      ctx.globalCompositeOperation = 'source-over';
-    }
-
-    // 6. Noise
-    if (noise > 0) {
-      const imageData = ctx.getImageData(0, 0, width, height);
-      const data = imageData.data;
-      for (let i = 0; i < data.length; i += 4) {
-        const n = (Math.random() - 0.5) * noise * 2.55;
-        data[i] = Math.min(255, Math.max(0, data[i] + n));
-        data[i+1] = Math.min(255, Math.max(0, data[i+1] + n));
-        data[i+2] = Math.min(255, Math.max(0, data[i+2] + n));
+      // Bloom Intensity
+      if (bloomIntensity > 0) {
+        ctx.globalAlpha = bloomIntensity / 300;
+        ctx.globalCompositeOperation = 'screen';
+        ctx.filter = 'blur(15px) brightness(150%)';
+        ctx.drawImage(outputCanvas, 0, 0);
+        ctx.filter = 'none';
+        ctx.globalAlpha = 1.0;
+        ctx.globalCompositeOperation = 'source-over';
       }
-      ctx.putImageData(imageData, 0, 0);
+      // Grid Overlay
+      if (gridOverlay > 0) {
+        ctx.strokeStyle = `rgba(0, 255, 65, ${gridOverlay / 200})`;
+        ctx.lineWidth = 1;
+        const gStep = 40;
+        for (let i = 0; i < width; i += gStep) {
+          ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, height); ctx.stroke();
+        }
+        for (let j = 0; j < height; j += gStep) {
+          ctx.beginPath(); ctx.moveTo(0, j); ctx.lineTo(width, j); ctx.stroke();
+        }
+      }
+    } else if (retroPreset === 'vivid') {
+      // Shadow Tint
+      if (shadowTint !== '#000000') {
+        ctx.globalCompositeOperation = 'overlay';
+        ctx.fillStyle = shadowTint + '33'; // 20% opacity
+        ctx.fillRect(0, 0, width, height);
+        ctx.globalCompositeOperation = 'source-over';
+      }
+    } else if (retroPreset === 'dreamy') {
+      // Diffusion / Mist
+      ctx.globalAlpha = 0.2;
+      ctx.filter = 'blur(8px)';
+      ctx.globalCompositeOperation = 'screen';
+      ctx.drawImage(outputCanvas, 0, 0);
+      ctx.filter = 'none';
+      ctx.globalAlpha = 1.0;
+      ctx.globalCompositeOperation = 'source-over';
+
+      // Warmth
+      if (warmth !== 0) {
+        ctx.globalCompositeOperation = warmth > 0 ? 'overlay' : 'soft-light';
+        ctx.fillStyle = warmth > 0 ? `rgba(255, 165, 0, ${Math.abs(warmth)/200})` : `rgba(0, 0, 255, ${Math.abs(warmth)/200})`;
+        ctx.fillRect(0, 0, width, height);
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      // Vignette Blur
+      if (vignetteBlur > 0) {
+        const vGrad = ctx.createRadialGradient(width/2, height/2, width/4, width/2, height/2, width/1.2);
+        vGrad.addColorStop(0, 'rgba(0,0,0,0)');
+        vGrad.addColorStop(1, `rgba(0,0,0,${vignetteBlur/150})`);
+        ctx.fillStyle = vGrad;
+        ctx.fillRect(0, 0, width, height);
+      }
+    } else if (retroPreset === 'halftone') {
+      // High-end Halftone logic
+      const scale = dotScale;
+      const angle = (patternAngle * Math.PI) / 180;
+      
+      const dotCanvas = document.createElement('canvas');
+      dotCanvas.width = width;
+      dotCanvas.height = height;
+      const dCtx = dotCanvas.getContext('2d');
+
+      if (dCtx) {
+        // Draw source to dCtx with contrast boost for "Ink Contrast"
+        dCtx.filter = `contrast(${effectiveContrast}%)`;
+        dCtx.drawImage(outputCanvas, 0, 0);
+        const imgData = dCtx.getImageData(0, 0, width, height);
+        const data = imgData.data;
+
+        // Reset output canvas to paper white
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.fillStyle = '#0a0a0a';
+        
+        ctx.save();
+        // Shift grid pattern based on angle
+        for (let y = -height; y < height * 2; y += scale) {
+          for (let x = -width; x < width * 2; x += scale) {
+            // Rotate coordinates back to sample image
+            const cos = Math.cos(-angle);
+            const sin = Math.sin(-angle);
+            const rx = (x - width/2) * cos - (y - height/2) * sin + width/2;
+            const ry = (x - width/2) * sin + (y - height/2) * cos + height/2;
+
+            if (rx >= 0 && rx < width && ry >= 0 && ry < height) {
+              const idx = (Math.floor(ry) * width + Math.floor(rx)) * 4;
+              const b = (data[idx] + data[idx+1] + data[idx+2]) / 3;
+              // Dot size based on brightness (darker = bigger dot)
+              const radius = (scale / 2) * (1 - (b / 255));
+              if (radius > 1) {
+                ctx.beginPath();
+                ctx.arc(x, y, radius, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+          }
+        }
+        ctx.restore();
+      }
     }
 
+    // 7. Grain / Noise (Adjustable Grain Size)
+    if (noise > 0) {
+      const step = Math.max(1, Math.floor(grainSize));
+      for (let i = 0; i < width; i += step) {
+        for (let j = 0; j < height; j += step) {
+          if (Math.random() > 0.5) {
+            const n = (Math.random() - 0.5) * noise * 2;
+            ctx.fillStyle = `rgba(255,255,255,${Math.abs(n)/200})`;
+            ctx.fillRect(i, j, step, step);
+          }
+        }
+      }
+    }
+
+    // 8. Scanlines
+    if (scanlines > 0 && state.activeTab === 'retro') {
+      ctx.strokeStyle = `rgba(0, 0, 0, ${scanlines / 100})`;
+      ctx.lineWidth = 1;
+      const lineStep = 4;
+      for (let i = 0; i < height; i += lineStep) {
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(width, i); ctx.stroke();
+      }
+    }
+
+    // 9. ASCII Art Final Overlay
     if (state.activeTab === 'ascii') {
-      // ASCII logic
-      const { 
+       // ASCII logic
+       const { 
         asciiScale, asciiBgColor, asciiColor, asciiInvert, 
         asciiMode, asciiRotation 
       } = state.settings;
@@ -247,7 +349,6 @@ export default function App() {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
-        // Apply global rotation if needed (centered)
         if (asciiRotation !== 0) {
           ctx.translate(width / 2, height / 2);
           ctx.rotate((asciiRotation * Math.PI) / 180);
@@ -261,23 +362,19 @@ export default function App() {
             const g = data[idx+1];
             const b = data[idx+2];
             
-            let brightness = (r + g + b) / 3;
-            if (asciiInvert) brightness = 255 - brightness;
+            let brightnessValue = (r + g + b) / 3;
+            if (asciiInvert) brightnessValue = 255 - brightnessValue;
             
-            const normalized = brightness / 255;
+            const normalized = brightnessValue / 255;
 
             if (asciiMode === 'charset') {
-              // 7 highlight states
               const charIdx = Math.floor(normalized * (ASCII_LEVELS_7.length - 1));
               const char = ASCII_LEVELS_7[charIdx];
               ctx.fillText(char, x * scale + scale / 2, y * scale + scale / 2);
             } else {
-              // Shape mode: scaling circles/squares from min to max based on brightness
-              // min brightness = small shape, max brightness = large shape
               const shapeSize = (normalized * scale) * 0.8;
               if (shapeSize > 0.5) {
                 ctx.beginPath();
-                // Draw a retro square or circle based on midtone
                 if (normalized > 0.5) {
                   ctx.rect(
                     x * scale + (scale - shapeSize) / 2, 
@@ -294,19 +391,6 @@ export default function App() {
           }
         }
         ctx.restore();
-      }
-    } else if (state.activeTab === 'retro') {
-      // Scanlines for Retro Tab
-      if (scanlines > 0) {
-        ctx.strokeStyle = `rgba(0, 0, 0, ${scanlines / 100})`;
-        ctx.lineWidth = 1;
-        const step = 4;
-        for (let i = 0; i < height; i += step) {
-          ctx.beginPath();
-          ctx.moveTo(0, i);
-          ctx.lineTo(width, i);
-          ctx.stroke();
-        }
       }
     }
   }, [state.activeTab, state.settings]);
@@ -544,28 +628,110 @@ export default function App() {
                     />
                   </div>
 
-                  <p className="text-[10px] uppercase tracking-widest text-white/40 mt-8 mb-3">Retro Config</p>
-                  <div className="space-y-4">
-                    <Slider 
-                      label="Glitch Level" 
-                      value={state.settings.glitch} 
-                      min={0} max={100}
-                      onChange={(v) => updateSetting('glitch', v)} 
-                    />
-                    <Slider 
-                      label="Aberration" 
-                      value={state.settings.aberration} 
-                      min={0} max={20}
-                      onChange={(v) => updateSetting('aberration', v)} 
-                    />
-                    <Slider 
-                      label="Scanlines" 
-                      value={state.settings.scanlines} 
-                      min={0} max={100}
-                      onChange={(v) => updateSetting('scanlines', v)} 
-                    />
-                  </div>
-                 </>
+                  {/* Preset Specific Sliders */}
+                  {state.settings.retroPreset === 'cyber' && (
+                    <>
+                     <p className="text-[10px] uppercase tracking-widest text-white/40 mt-8 mb-3">Cyber Config</p>
+                     <div className="space-y-4">
+                       <Slider 
+                         label="Chromatic Aberration" 
+                         value={state.settings.aberration} 
+                         min={0} max={50}
+                         onChange={(v) => updateSetting('aberration', v)} 
+                       />
+                       <Slider 
+                         label="Bloom Intensity" 
+                         value={state.settings.bloomIntensity} 
+                         min={0} max={100}
+                         onChange={(v) => updateSetting('bloomIntensity', v)} 
+                       />
+                       <Slider 
+                         label="Grid Overlay" 
+                         value={state.settings.gridOverlay} 
+                         min={0} max={100}
+                         onChange={(v) => updateSetting('gridOverlay', v)} 
+                       />
+                       <Slider 
+                         label="Data Glitch" 
+                         value={state.settings.glitch} 
+                         min={0} max={100}
+                         onChange={(v) => updateSetting('glitch', v)} 
+                       />
+                     </div>
+                    </>
+                  )}
+
+                  {state.settings.retroPreset === 'vivid' && (
+                    <>
+                     <p className="text-[10px] uppercase tracking-widest text-white/40 mt-8 mb-3">Vivid Config</p>
+                     <div className="space-y-4">
+                       <Slider 
+                         label="Sharpness" 
+                         value={state.settings.sharpness} 
+                         min={0} max={100}
+                         onChange={(v) => updateSetting('sharpness', v)} 
+                       />
+                       <ColorPicker 
+                         label="Shadow Tint"
+                         value={state.settings.shadowTint}
+                         onChange={(v) => updateSetting('shadowTint', v)}
+                       />
+                     </div>
+                    </>
+                  )}
+
+                  {state.settings.retroPreset === 'dreamy' && (
+                    <>
+                     <p className="text-[10px] uppercase tracking-widest text-white/40 mt-8 mb-3">Dreamy Config</p>
+                     <div className="space-y-4">
+                       <Slider 
+                         label="Grain Size" 
+                         value={state.settings.grainSize} 
+                         min={1} max={10}
+                         onChange={(v) => updateSetting('grainSize', v)} 
+                       />
+                       <Slider 
+                         label="Vignette Blur" 
+                         value={state.settings.vignetteBlur} 
+                         min={0} max={100}
+                         onChange={(v) => updateSetting('vignetteBlur', v)} 
+                       />
+                       <Slider 
+                         label="Warmth" 
+                         value={state.settings.warmth} 
+                         min={-100} max={100}
+                         onChange={(v) => updateSetting('warmth', v)} 
+                       />
+                     </div>
+                    </>
+                  )}
+
+                  {state.settings.retroPreset === 'halftone' && (
+                    <>
+                     <p className="text-[10px] uppercase tracking-widest text-white/40 mt-8 mb-3">Halftone Config</p>
+                     <div className="space-y-4">
+                       <Slider 
+                         label="Dot Scale" 
+                         value={state.settings.dotScale} 
+                         min={2} max={20}
+                         onChange={(v) => updateSetting('dotScale', v)} 
+                       />
+                       <Slider 
+                         label="Pattern Angle" 
+                         value={state.settings.patternAngle} 
+                         min={0} max={360}
+                         onChange={(v) => updateSetting('patternAngle', v)} 
+                       />
+                       <Slider 
+                         label="CMYK Offset" 
+                         value={state.settings.cmykOffset} 
+                         min={0} max={20}
+                         onChange={(v) => updateSetting('cmykOffset', v)} 
+                       />
+                     </div>
+                    </>
+                  )}
+                </>
                ) : (
                  <>
                   <p className="text-[10px] uppercase tracking-widest text-white/40 mb-3">ASCII Grid</p>
