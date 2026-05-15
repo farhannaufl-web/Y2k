@@ -25,10 +25,10 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from './lib/utils';
-import { AppState, TabType, INITIAL_SETTINGS, FilterSettings } from './types';
+import { AppState, TabType, INITIAL_SETTINGS, FilterSettings, RETRO_PRESETS } from './types';
 
-// ASCII character mapping ranges from dark to light
-const ASCII_LEVELS = "@%#*+=-:. ";
+// ASCII character mapping ranges from dark to light (7 levels as requested)
+const ASCII_LEVELS_7 = " .:-=+#";
 
 export default function App() {
   const [state, setState] = useState<AppState>({
@@ -46,6 +46,23 @@ export default function App() {
   const sourceCanvasRef = useRef<HTMLCanvasElement>(null);
   const outputCanvasRef = useRef<HTMLCanvasElement>(null);
   const requestRef = useRef<number>(null);
+  const lastRotationUpdateRef = useRef<number>(0);
+
+  // Auto-rotation logic
+  useEffect(() => {
+    if (state.settings.asciiAutoRotate && state.activeTab === 'ascii') {
+      const interval = setInterval(() => {
+        setState(prev => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            asciiRotation: (prev.settings.asciiRotation + 90) % 360
+          }
+        }));
+      }, state.settings.asciiRotationInterval);
+      return () => clearInterval(interval);
+    }
+  }, [state.settings.asciiAutoRotate, state.settings.asciiRotationInterval, state.activeTab]);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -69,11 +86,29 @@ export default function App() {
     }
   };
 
-  const updateSetting = (key: keyof FilterSettings, value: number | string) => {
+  const updateSetting = (key: keyof FilterSettings, value: number | string | boolean) => {
     setState(prev => ({
       ...prev,
       settings: { ...prev.settings, [key]: value }
     }));
+  };
+
+  const applyPreset = (preset: 'none' | 'cyber' | 'vivid' | 'dreamy' | 'halftone') => {
+    if (preset === 'none') {
+      setState(prev => ({
+        ...prev,
+        settings: { ...prev.settings, ...INITIAL_SETTINGS, retroPreset: 'none' }
+      }));
+    } else {
+      setState(prev => ({
+        ...prev,
+        settings: { 
+          ...prev.settings, 
+          ...RETRO_PRESETS[preset],
+          retroPreset: preset 
+        }
+      }));
+    }
   };
 
   const applyEffects = useCallback(() => {
@@ -92,7 +127,7 @@ export default function App() {
     const { 
       brightness, contrast, saturation, blur, noise, 
       pixelation, glitch, aberration, scanlines,
-      asciiScale
+      asciiScale, retroPreset
     } = state.settings;
 
     ctx.clearRect(0, 0, width, height);
@@ -128,18 +163,49 @@ export default function App() {
         
         ctx.globalCompositeOperation = 'screen';
         ctx.drawImage(tempCanvas, aberration, 0, width, height, 0, 0, width, height); // Red shift
-        ctx.drawImage(tempCanvas, -aberration, 0, width, height, 0, 0, width, height); // Cyan shift
+        ctx.drawImage(tempCanvas, -aberration, 2, width, height, 0, 0, width, height); // Cyan shift
         ctx.globalCompositeOperation = 'source-over';
       }
     }
 
     // 4. Global Filters (Brightness, Contrast, etc.)
-    // Note: We apply these last or via temporary data for better control
     ctx.filter = `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturation}%) blur(${blur}px)`;
     ctx.drawImage(outputCanvas, 0, 0);
     ctx.filter = 'none';
 
-    // 5. Noise
+    // 5. Preset Color Grading (Y2K Aesthetic)
+    if (retroPreset === 'cyber') {
+      ctx.globalCompositeOperation = 'overlay';
+      ctx.fillStyle = 'rgba(0, 255, 255, 0.15)'; // Cyan tint
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = 'rgba(255, 0, 255, 0.05)'; // Magenta touch
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalCompositeOperation = 'source-over';
+    } else if (retroPreset === 'dreamy') {
+      ctx.globalCompositeOperation = 'screen';
+      ctx.fillStyle = 'rgba(255, 182, 193, 0.1)'; // Soft pink
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = 'rgba(230, 230, 250, 0.05)'; // Light lavender
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalCompositeOperation = 'source-over';
+    } else if (retroPreset === 'vivid') {
+       ctx.globalCompositeOperation = 'color-burn';
+       ctx.fillStyle = 'rgba(255, 255, 0, 0.05)'; // Saturated yellow warmth
+       ctx.fillRect(0, 0, width, height);
+       ctx.globalCompositeOperation = 'source-over';
+    } else if (retroPreset === 'halftone') {
+      // Y2K Halftone gradient map effect
+      ctx.globalCompositeOperation = 'color-burn';
+      const grad = ctx.createLinearGradient(0, 0, width, height);
+      grad.addColorStop(0, 'rgba(0, 255, 255, 0.2)'); // Cyan
+      grad.addColorStop(1, 'rgba(255, 0, 255, 0.2)'); // Pink
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    // 6. Noise
     if (noise > 0) {
       const imageData = ctx.getImageData(0, 0, width, height);
       const data = imageData.data;
@@ -154,24 +220,39 @@ export default function App() {
 
     if (state.activeTab === 'ascii') {
       // ASCII logic
+      const { 
+        asciiScale, asciiBgColor, asciiColor, asciiInvert, 
+        asciiMode, asciiRotation 
+      } = state.settings;
+
       const scale = asciiScale;
       const smallWidth = Math.floor(width / scale);
       const smallHeight = Math.floor(height / scale);
       
-      // We need a pristine sample of the filtered imagery
       const sampleCanvas = document.createElement('canvas');
       sampleCanvas.width = smallWidth;
       sampleCanvas.height = smallHeight;
       const smCtx = sampleCanvas.getContext('2d');
+      
       if (smCtx) {
         smCtx.drawImage(outputCanvas, 0, 0, smallWidth, smallHeight);
         const imageData = smCtx.getImageData(0, 0, smallWidth, smallHeight);
         const data = imageData.data;
 
-        ctx.fillStyle = '#0a0a0a';
+        ctx.save();
+        ctx.fillStyle = asciiBgColor;
         ctx.fillRect(0, 0, width, height);
-        ctx.fillStyle = '#00ff41'; // Matrix/ASCII green
+        ctx.fillStyle = asciiColor;
         ctx.font = `bold ${scale}px monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        // Apply global rotation if needed (centered)
+        if (asciiRotation !== 0) {
+          ctx.translate(width / 2, height / 2);
+          ctx.rotate((asciiRotation * Math.PI) / 180);
+          ctx.translate(-width / 2, -height / 2);
+        }
 
         for (let y = 0; y < smallHeight; y++) {
           for (let x = 0; x < smallWidth; x++) {
@@ -179,14 +260,40 @@ export default function App() {
             const r = data[idx];
             const g = data[idx+1];
             const b = data[idx+2];
-            const brightness = (r + g + b) / 3;
             
-            const charIdx = Math.floor((brightness / 255) * (ASCII_LEVELS.length - 1));
-            const char = ASCII_LEVELS[ASCII_LEVELS.length - 1 - charIdx];
+            let brightness = (r + g + b) / 3;
+            if (asciiInvert) brightness = 255 - brightness;
             
-            ctx.fillText(char, x * scale, y * scale);
+            const normalized = brightness / 255;
+
+            if (asciiMode === 'charset') {
+              // 7 highlight states
+              const charIdx = Math.floor(normalized * (ASCII_LEVELS_7.length - 1));
+              const char = ASCII_LEVELS_7[charIdx];
+              ctx.fillText(char, x * scale + scale / 2, y * scale + scale / 2);
+            } else {
+              // Shape mode: scaling circles/squares from min to max based on brightness
+              // min brightness = small shape, max brightness = large shape
+              const shapeSize = (normalized * scale) * 0.8;
+              if (shapeSize > 0.5) {
+                ctx.beginPath();
+                // Draw a retro square or circle based on midtone
+                if (normalized > 0.5) {
+                  ctx.rect(
+                    x * scale + (scale - shapeSize) / 2, 
+                    y * scale + (scale - shapeSize) / 2, 
+                    shapeSize, 
+                    shapeSize
+                  );
+                } else {
+                   ctx.arc(x * scale + scale / 2, y * scale + scale / 2, shapeSize / 2, 0, Math.PI * 2);
+                }
+                ctx.fill();
+              }
+            }
           }
         }
+        ctx.restore();
       }
     } else if (state.activeTab === 'retro') {
       // Scanlines for Retro Tab
@@ -274,8 +381,8 @@ export default function App() {
       const data = imageData.data;
 
       let svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`;
-      svgContent += `<rect width="100%" height="100%" fill="#0a0a0a" />`;
-      svgContent += `<text x="0" y="0" font-family="monospace" font-size="${scale}" fill="#00ff41">`;
+      svgContent += `<rect width="100%" height="100%" fill="${state.settings.asciiBgColor}" />`;
+      svgContent += `<text x="0" y="0" font-family="monospace" font-size="${scale}" fill="${state.settings.asciiColor}">`;
 
       for (let y = 0; y < smallHeight; y++) {
         svgContent += `<tspan x="0" dy="${scale}">`;
@@ -284,9 +391,11 @@ export default function App() {
           const r = data[idx];
           const g = data[idx+1];
           const b = data[idx+2];
-          const bright = (r + g + b) / 3;
-          const charIdx = Math.floor((bright / 255) * (ASCII_LEVELS.length - 1));
-          const char = ASCII_LEVELS[ASCII_LEVELS.length - 1 - charIdx];
+          let bright = (r + g + b) / 3;
+          if (state.settings.asciiInvert) bright = 255 - bright;
+          
+          const charIdx = Math.floor((bright / 255) * (ASCII_LEVELS_7.length - 1));
+          const char = ASCII_LEVELS_7[charIdx];
           // Escape generic XML chars
           const escapedChar = char === '<' ? '&lt;' : char === '>' ? '&gt;' : char === '&' ? '&amp;' : char;
           svgContent += escapedChar;
@@ -371,84 +480,164 @@ export default function App() {
 
           <div className="px-6 py-8 w-full border-t border-white/5 space-y-6 overflow-y-auto">
              <div className="hidden lg:block pb-12">
-                <p className="text-[10px] uppercase tracking-widest text-white/40 mb-3">General</p>
-                <div className="space-y-4">
-                  <Slider 
-                    label="Brightness" 
-                    value={state.settings.brightness} 
-                    min={0} max={200}
-                    onChange={(v) => updateSetting('brightness', v)} 
-                  />
-                  <Slider 
-                    label="Contrast" 
-                    value={state.settings.contrast} 
-                    min={0} max={200}
-                    onChange={(v) => updateSetting('contrast', v)} 
-                  />
-                  <Slider 
-                    label="Saturation" 
-                    value={state.settings.saturation} 
-                    min={0} max={200}
-                    onChange={(v) => updateSetting('saturation', v)} 
-                  />
-                </div>
+               {state.activeTab === 'retro' ? (
+                 <>
+                  <p className="text-[10px] uppercase tracking-widest text-white/40 mb-3">Presets</p>
+                  <div className="grid grid-cols-2 gap-2 mb-8">
+                    {(['none', 'cyber', 'vivid', 'dreamy', 'halftone'] as const).map(p => (
+                      <button 
+                        key={p}
+                        onClick={() => applyPreset(p)}
+                        className={cn(
+                          "px-2 py-1.5 text-[10px] rounded border transition-all capitalize",
+                          state.settings.retroPreset === p 
+                            ? "bg-[#00ff41] text-black border-[#00ff41] shadow-[0_0_10px_rgba(0,255,65,0.3)]" 
+                            : "border-white/10 text-white/60 hover:border-white/30"
+                        )}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
 
-                <p className="text-[10px] uppercase tracking-widest text-white/40 mt-8 mb-3">FX Filters</p>
-                <div className="space-y-4">
-                  <Slider 
-                    label="Blur" 
-                    value={state.settings.blur} 
-                    min={0} max={20}
-                    onChange={(v) => updateSetting('blur', v)} 
-                  />
-                   <Slider 
-                    label="Noise" 
-                    value={state.settings.noise} 
-                    min={0} max={100}
-                    onChange={(v) => updateSetting('noise', v)} 
-                  />
-                  <Slider 
-                    label="Pixelation" 
-                    value={state.settings.pixelation} 
-                    min={1} max={20}
-                    onChange={(v) => updateSetting('pixelation', v)} 
-                  />
-                </div>
-
-                <p className="text-[10px] uppercase tracking-widest text-white/40 mt-8 mb-3">
-                  {state.activeTab === 'ascii' ? 'ASCII Config' : 'Retro Config'}
-                </p>
-                <div className="space-y-4">
-                  {state.activeTab === 'ascii' ? (
+                  <p className="text-[10px] uppercase tracking-widest text-white/40 mb-3">General</p>
+                  <div className="space-y-4">
                     <Slider 
-                      label="ASCII Scale" 
+                      label="Brightness" 
+                      value={state.settings.brightness} 
+                      min={0} max={200}
+                      onChange={(v) => updateSetting('brightness', v)} 
+                    />
+                    <Slider 
+                      label="Contrast" 
+                      value={state.settings.contrast} 
+                      min={0} max={200}
+                      onChange={(v) => updateSetting('contrast', v)} 
+                    />
+                    <Slider 
+                      label="Saturation" 
+                      value={state.settings.saturation} 
+                      min={0} max={200}
+                      onChange={(v) => updateSetting('saturation', v)} 
+                    />
+                  </div>
+
+                  <p className="text-[10px] uppercase tracking-widest text-white/40 mt-8 mb-3">FX Filters</p>
+                  <div className="space-y-4">
+                    <Slider 
+                      label="Blur" 
+                      value={state.settings.blur} 
+                      min={0} max={20}
+                      onChange={(v) => updateSetting('blur', v)} 
+                    />
+                    <Slider 
+                      label="Noise" 
+                      value={state.settings.noise} 
+                      min={0} max={100}
+                      onChange={(v) => updateSetting('noise', v)} 
+                    />
+                    <Slider 
+                      label="Pixelation" 
+                      value={state.settings.pixelation} 
+                      min={1} max={20}
+                      onChange={(v) => updateSetting('pixelation', v)} 
+                    />
+                  </div>
+
+                  <p className="text-[10px] uppercase tracking-widest text-white/40 mt-8 mb-3">Retro Config</p>
+                  <div className="space-y-4">
+                    <Slider 
+                      label="Glitch Level" 
+                      value={state.settings.glitch} 
+                      min={0} max={100}
+                      onChange={(v) => updateSetting('glitch', v)} 
+                    />
+                    <Slider 
+                      label="Aberration" 
+                      value={state.settings.aberration} 
+                      min={0} max={20}
+                      onChange={(v) => updateSetting('aberration', v)} 
+                    />
+                    <Slider 
+                      label="Scanlines" 
+                      value={state.settings.scanlines} 
+                      min={0} max={100}
+                      onChange={(v) => updateSetting('scanlines', v)} 
+                    />
+                  </div>
+                 </>
+               ) : (
+                 <>
+                  <p className="text-[10px] uppercase tracking-widest text-white/40 mb-3">ASCII Grid</p>
+                  <div className="space-y-4">
+                    <Slider 
+                      label="Grid Resolution" 
                       value={state.settings.asciiScale} 
-                      min={2} max={16} step={1}
+                      min={2} max={24} step={1}
                       onChange={(v) => updateSetting('asciiScale', v)} 
                     />
-                  ) : (
-                    <>
+                  </div>
+
+                  <p className="text-[10px] uppercase tracking-widest text-white/40 mt-8 mb-3">Appearance</p>
+                  <div className="space-y-4">
+                    <ColorPicker 
+                      label="Background"
+                      value={state.settings.asciiBgColor}
+                      onChange={(v) => updateSetting('asciiBgColor', v)}
+                    />
+                    <ColorPicker 
+                      label="ASCII Color"
+                      value={state.settings.asciiColor}
+                      onChange={(v) => updateSetting('asciiColor', v)}
+                    />
+                    <Toggle 
+                      label="Invert Brightness"
+                      active={state.settings.asciiInvert}
+                      onClick={() => updateSetting('asciiInvert', !state.settings.asciiInvert)} 
+                    />
+                    <div className="space-y-2">
+                       <label className="text-[11px] font-mono font-medium text-white/50 uppercase tracking-tight">Rendering Mode</label>
+                       <div className="grid grid-cols-2 gap-2">
+                         <button 
+                          onClick={() => updateSetting('asciiMode', 'charset')}
+                          className={cn("px-2 py-1 text-[10px] rounded border transition-colors", state.settings.asciiMode === 'charset' ? "bg-[#00ff41] text-black border-[#00ff41]" : "border-white/10 text-white/60")}
+                         >
+                           Characters
+                         </button>
+                         <button 
+                          onClick={() => updateSetting('asciiMode', 'shape')}
+                          className={cn("px-2 py-1 text-[10px] rounded border transition-colors", state.settings.asciiMode === 'shape' ? "bg-[#00ff41] text-black border-[#00ff41]" : "border-white/10 text-white/60")}
+                         >
+                           Shapes
+                         </button>
+                       </div>
+                    </div>
+                  </div>
+
+                  <p className="text-[10px] uppercase tracking-widest text-white/40 mt-8 mb-3">Motion</p>
+                  <div className="space-y-4">
+                    <Slider 
+                      label="Rotation" 
+                      value={state.settings.asciiRotation} 
+                      min={0} max={270} step={90}
+                      onChange={(v) => updateSetting('asciiRotation', v)} 
+                    />
+                    <Toggle 
+                      label="Auto-Animation"
+                      active={state.settings.asciiAutoRotate}
+                      onClick={() => updateSetting('asciiAutoRotate', !state.settings.asciiAutoRotate)}
+                    />
+                    {state.settings.asciiAutoRotate && (
                       <Slider 
-                        label="Glitch Level" 
-                        value={state.settings.glitch} 
-                        min={0} max={100}
-                        onChange={(v) => updateSetting('glitch', v)} 
+                        label="Interval (ms)" 
+                        value={state.settings.asciiRotationInterval} 
+                        min={50} max={2000} step={50}
+                        onChange={(v) => updateSetting('asciiRotationInterval', v)} 
                       />
-                      <Slider 
-                        label="Aberration" 
-                        value={state.settings.aberration} 
-                        min={0} max={20}
-                        onChange={(v) => updateSetting('aberration', v)} 
-                      />
-                      <Slider 
-                        label="Scanlines" 
-                        value={state.settings.scanlines} 
-                        min={0} max={100}
-                        onChange={(v) => updateSetting('scanlines', v)} 
-                      />
-                    </>
-                  )}
-                </div>
+                    )}
+                  </div>
+                 </>
+               )}
              </div>
           </div>
         </aside>
@@ -618,6 +807,40 @@ function TabButton({ active, icon, label, onClick }: { active: boolean, icon: Re
         />
       )}
     </button>
+  );
+}
+
+function Toggle({ label, active, onClick }: { label: string, active: boolean, onClick: () => void }) {
+  return (
+    <div className="flex items-center justify-between px-1">
+      <label className="text-[11px] font-mono font-medium text-white/50 uppercase tracking-tight">{label}</label>
+      <button 
+        onClick={onClick}
+        className={cn(
+          "w-8 h-4 rounded-full relative transition-colors",
+          active ? "bg-[#00ff41]" : "bg-white/10"
+        )}
+      >
+        <motion.div 
+          animate={{ x: active ? 16 : 0 }}
+          className="absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-white shadow-sm"
+        />
+      </button>
+    </div>
+  );
+}
+
+function ColorPicker({ label, value, onChange }: { label: string, value: string, onChange: (v: string) => void }) {
+  return (
+    <div className="flex items-center justify-between px-1">
+      <label className="text-[11px] font-mono font-medium text-white/50 uppercase tracking-tight">{label}</label>
+      <input 
+        type="color" 
+        value={value} 
+        onChange={(e) => onChange(e.target.value)}
+        className="w-8 h-8 rounded border-0 p-0 bg-transparent cursor-pointer"
+      />
+    </div>
   );
 }
 
